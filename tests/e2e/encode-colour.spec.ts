@@ -22,7 +22,8 @@ for (const { matrix, normalize, containerOnly } of cases) {
         const source = testInfo.outputPath('container-colour.mp4')
         const raw = Buffer.concat([Buffer.alloc(4096, 100), Buffer.alloc(1024, 100), Buffer.alloc(1024, 180)])
         // The pixel matrix is BT.709, stated only by colr. The H.264 bitstream says unspecified.
-        execFileSync('ffmpeg', ['-v', 'error', '-f', 'rawvideo', '-pixel_format', 'yuv420p', '-video_size', '64x64',
+        execFileSync('ffmpeg', ['-v', 'error', '-f', 'rawvideo', '-pixel_format', 'yuv420p',
+          '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-video_size', '64x64',
           '-framerate', '1', '-i', 'pipe:0', '-c:v', 'libx264', '-color_primaries', 'bt709', '-color_trc', 'bt709',
           '-colorspace', 'bt709', '-x264-params', 'colorprim=undef:transfer=undef:colormatrix=undef',
           '-movflags', '+write_colr', '-y', source], { input: raw })
