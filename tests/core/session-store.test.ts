@@ -3277,3 +3277,101 @@ describe('trimming and the memory ceiling', () => {
     expect(store.get(session.key)).toBeUndefined()
   })
 })
+
+describe('SessionStore: feed scrolling stability', () => {
+  it('updates a preloaded off-screen probation clip when the SPA scrolls to its address before promotion', () => {
+    const store = new SessionStore()
+    // Clip 1 watched and confirmed at page.url ('Clip')
+    store.append({ ...page, sourceId: 's1', bytes: init, now: 1_000 })
+    store.append({ ...page, sourceId: 's1', bytes: seg1, now: 1_100 })
+    store.promotePending('s1')
+
+    // Clip 2 preloads off-screen while the tab is still on Clip 1's URL and title
+    store.dropPending('s2')
+    store.append({ ...page, sourceId: 's2', bytes: init, now: 2_000 })
+    store.append({ ...page, sourceId: 's2', bytes: seg1, now: 2_100 })
+
+    // User scrolls down: SPA updates URL first, then title, before watcher's next poll promotes s2
+    const nextUrl = 'https://site.example/shorts/clip-2'
+    store.pageIsAt(nextUrl, '')
+    store.pageIsAt(nextUrl, 'Second clip')
+    store.promotePending('s2')
+
+    const second = store.list().find((s) => s.url === nextUrl)
+    expect(second).toBeDefined()
+    expect(second!.title).toBe('Second clip')
+    expect(store.list().find((s) => s.url === page.url)?.title).toBe('Clip')
+  })
+
+  it('moves a newly opened stream on a reused player even if promoted milliseconds before the SPA URL caught up', () => {
+    const store = new SessionStore()
+    store.setDuration('s1', 15)
+    store.append({ ...page, sourceId: 's1', bytes: init, now: 1_000 })
+    store.append({ ...page, sourceId: 's1', bytes: seg1, now: 1_500 })
+    store.promotePending('s1')
+
+    // Reused <video> switches to s2 (22s) 50ms before location.href moves to clip-2
+    store.dropPending('s1')
+    store.setDuration('s2', 22)
+    store.append({ ...page, sourceId: 's2', bytes: init, now: 8_000 })
+    store.append({ ...page, sourceId: 's2', bytes: seg1, now: 8_050 })
+    store.promotePending('s2')
+
+    const nextUrl = 'https://site.example/shorts/clip-2'
+    store.pageIsAt(nextUrl, 'Second clip')
+
+    expect(store.list().map((s) => [s.url, s.title])).toEqual([
+      [nextUrl, 'Second clip'],
+      [page.url, 'Clip'],
+    ])
+  })
+
+  it('opens a separate session on a same-URL feed when a frozen clip is followed by another clip of the same rounded duration', () => {
+    const store = new SessionStore()
+    const feedUrl = 'https://vk.com/clips'
+
+    // Clip 1: 15.2s, watched and frozen when scrolled off-screen
+    store.setDuration('s1', 15.2)
+    store.append({ ...page, url: feedUrl, title: 'Clip 1', sourceId: 's1', bytes: init, now: 1_000 })
+    store.append({ ...page, url: feedUrl, title: 'Clip 1', sourceId: 's1', bytes: seg1, now: 1_200 })
+    store.promotePending('s1')
+    store.dropPending('s1')
+
+    // Clip 2: 14.8s (also rounds to 15s!), distinct initBytes
+    store.setDuration('s2', 14.8)
+    store.describeMedia('s2', { title: 'Clip 2', url: feedUrl })
+    store.append({
+      ...page,
+      url: feedUrl,
+      title: 'VK Clips',
+      sourceId: 's2',
+      bytes: initWithTail,
+      now: 9_000,
+    })
+    store.append({
+      ...page,
+      url: feedUrl,
+      title: 'VK Clips',
+      sourceId: 's2',
+      bytes: seg2,
+      now: 9_200,
+    })
+
+    expect(store.list()).toHaveLength(2)
+    expect(store.list().map((s) => s.title)).toEqual(['Clip 2', 'Clip 1'])
+  })
+
+  it('notifies persistence via onDescribe when a late document.title arrives in pageIsAt', () => {
+    const described: Array<{ key: string; title: string }> = []
+    const store = new SessionStore({ onDescribe: (event) => described.push(event) })
+
+    store.append({ ...page, title: '', bytes: init })
+    store.append({ ...page, title: '', bytes: seg1 })
+    const key = store.list()[0]!.key
+
+    store.pageIsAt(page.url, 'Late SPA Title')
+
+    expect(described).toEqual([{ key, title: 'Late SPA Title' }])
+  })
+})
+

@@ -24,6 +24,7 @@ import { NO_ENCODER, planSlices, type ExportIo, type ExportRequest } from '../..
 import type { Material, MaterialTrack } from '../../core/snapshot/material'
 import type { SnapshotReader } from '../../core/snapshot/read'
 import { webpGeometry } from '../../core/webp/timing'
+import { beginDownloadRevoke } from '../../shared/download-revoke'
 import type { TrackKind } from '../../shared/types'
 import { encodeToTrack } from './encoder'
 import {
@@ -285,6 +286,7 @@ export function downloadIo(reader: SnapshotReader, options: SaveOptions = {}): E
         // was never written. What the user did with the dialog arrives through `onChanged`, and
         // the listener goes up before the call so that not one change can slip past it.
         const outcome = askWhere ? watchDownload() : null
+        const revoker = outcome ? null : beginDownloadRevoke(url, REVOKE_DELAY_MS)
 
         chrome.downloads.download(
           {
@@ -303,7 +305,8 @@ export function downloadIo(reader: SnapshotReader, options: SaveOptions = {}): E
 
             if (failed) {
               outcome?.stop()
-              setTimeout(() => URL.revokeObjectURL(url), 0)
+              if (revoker) revoker.abort()
+              else setTimeout(() => URL.revokeObjectURL(url), 0)
               reject(new Error(said
                 ? `The browser refused to save the file: ${said}`
                 : 'The browser refused to save the file.'))
@@ -311,7 +314,7 @@ export function downloadIo(reader: SnapshotReader, options: SaveOptions = {}): E
             }
 
             if (!outcome) {
-              setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS)
+              revoker!.watch(id)
               options.onSaved?.()
               resolve()
               return

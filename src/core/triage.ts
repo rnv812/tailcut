@@ -4,6 +4,15 @@ export interface VideoSignals {
   muted: boolean
   loop: boolean
   controls: boolean
+  /**
+   * The page hides native controls and renders its own player controls around this element.
+   *
+   * Short-video feeds (VK Clips, Telegram, X, Reddit, Reels, TikTok) start `<video muted loop>`
+   * with `controls = false` under a custom overlay. Without this signal the banner rule rejects
+   * every clip until the user reloads or unmutes; with it the clip still serves the full grace
+   * period and obeys `minWidthPx`, visibility, DRM, and `recordMuted`.
+   */
+  customControls?: boolean
   /** The element is on screen and its tab is visible. */
   visible: boolean
   /**
@@ -87,10 +96,17 @@ export function triage(signals: VideoSignals, config: TriageConfig): TriageVerdi
   if (Number.isNaN(signals.widthPx) || signals.widthPx < config.minWidthPx) return 'reject'
   if (!signals.visible) return 'reject'
 
-  // A muted loop without controls is a banner rather than a video unless its sound is playing in
-  // another element. In that case the page has split picture and sound, so this is half of the
-  // work rather than decoration.
-  if (signals.muted && signals.loop && !signals.controls && !signals.soundApart) return 'reject'
+  // A muted loop without controls is a banner rather than a video unless it sits inside a custom
+  // player or its sound is playing in another element.
+  if (
+    signals.muted &&
+    signals.loop &&
+    !signals.controls &&
+    !signals.customControls &&
+    !signals.soundApart
+  ) {
+    return 'reject'
+  }
   if (signals.muted && !config.recordMuted) return 'reject'
 
   // Use accumulated time alone. A pause is already represented by playedSeconds not increasing;

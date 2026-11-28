@@ -1332,6 +1332,51 @@ describe('downloadIo', () => {
     }
   })
 
+  it('does not revoke the blob address at 60 seconds while a slow download is still in progress', async () => {
+    vi.useFakeTimers()
+    const revoked: string[] = []
+    const revoke = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation((url: string) => void revoked.push(url))
+    const listeners = new Set<(delta: { id: number; state?: { current: string } }) => void>()
+    const asked: Array<{ url: string; filename: string }> = []
+
+    try {
+      vi.stubGlobal('chrome', {
+        downloads: {
+          download: (
+            options: { url: string; filename: string },
+            done: (id: number | undefined) => void,
+          ) => {
+            asked.push(options)
+            done(21)
+          },
+          onChanged: {
+            addListener: (fn: (delta: { id: number; state?: { current: string } }) => void) =>
+              listeners.add(fn),
+            removeListener: (fn: (delta: { id: number; state?: { current: string } }) => void) =>
+              listeners.delete(fn),
+          },
+          onErased: { addListener: () => undefined, removeListener: () => undefined },
+        },
+        runtime: { lastError: undefined },
+      })
+
+      await downloadIo({} as SnapshotReader).save(new Uint8Array([1, 2, 3]), 'SlowClip.mp4')
+
+      // Two minutes in: still writing to disk (or waiting on browser-forced Save As dialog)
+      vi.advanceTimersByTime(120_000)
+      expect(revoked, 'revoked mid-download after 60s').toEqual([])
+
+      for (const listener of [...listeners]) listener({ id: 21, state: { current: 'complete' } })
+      expect(revoked).toEqual([asked[0]!.url])
+      expect(listeners.size).toBe(0)
+    } finally {
+      revoke.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('lets go at once of an address no download ever took', async () => {
     // The other side of the same wait. Nothing is reading this one, so there is nothing to cut
     // off, and holding it for a minute would pin a refused file in memory for no reason at all.

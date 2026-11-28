@@ -157,6 +157,47 @@ const repairQuietly = (): void => {
   void repair(liveIo(), ORPHAN_GRACE_MS).catch(() => undefined)
 }
 
+/**
+ * Attaches content scripts to web tabs that were already open before installation or lost their
+ * isolated world across an extension update, so plain files and subsequent streams record without
+ * forcing a manual reload. Tabs that already answer `tc:list` are left untouched.
+ */
+async function attachOpenTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({})
+  await Promise.all(
+    tabs.map(async (tab) => {
+      const tabId = tab.id
+      if (typeof tabId !== 'number') return
+      const url = tab.url ?? (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? ''
+      if (!url.startsWith('http://') && !url.startsWith('https://')) return
+
+      try {
+        await chrome.tabs.sendMessage(tabId, { type: 'tc:list' }, { frameId: MAIN_FRAME })
+        return
+      } catch {
+        // No live content script in this tab's main frame: inject both worlds now.
+      }
+
+      await chrome.scripting
+        .executeScript({
+          target: { tabId, allFrames: true },
+          files: ['page/main-hook.js'],
+          world: 'MAIN',
+          injectImmediately: true,
+        })
+        .catch(() => undefined)
+      await chrome.scripting
+        .executeScript({
+          target: { tabId, allFrames: true },
+          files: ['page/content.js'],
+          world: 'ISOLATED',
+          injectImmediately: true,
+        })
+        .catch(() => undefined)
+    }),
+  )
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.action.setBadgeBackgroundColor({ color: '#b7f03f' })
   chrome.alarms.create(BADGE_ALARM, { periodInMinutes: POLL_INTERVAL_MINUTES })
@@ -164,6 +205,7 @@ chrome.runtime.onInstalled.addListener(() => {
   // An update is a start like any other: the index may name pieces of a build that wrote them
   // differently, and the walk that finds out costs a second, once.
   repairQuietly()
+  void attachOpenTabs().catch(() => undefined)
 })
 
 // The browser has started. This is the one moment the index is checked against the disk: after a

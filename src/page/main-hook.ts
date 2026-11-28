@@ -48,7 +48,7 @@ window.addEventListener('message', (event: MessageEvent) => {
   // its own window, and a refusal it could imitate would be a switch for turning recording off.
   if (!event.origin.startsWith(EXTENSION_ORIGIN_PREFIX)) return
   const message = event.data as { type?: unknown; on?: unknown } | null
-  if (message?.type === 'tc:refused') refused = true
+  if (message?.type === 'tc:refused') refused = message.on !== false
   if (message?.type === 'tc:record') paused = message.on === false
 })
 

@@ -405,6 +405,31 @@ describe('installation', () => {
     // about a repair that would not run — the next start checks again.
     expect(loose, 'a rejection escaped into the browser').toEqual([])
   })
+
+  it('attaches content scripts to already-open web tabs that lack a live content script on install or update', async () => {
+    const chrome = installChrome({ tabs: [{ id: 7 }] })
+    chrome.breakTab()
+    await importWorker()
+
+    chrome.install()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    const tab7Injections = (
+      chrome.injections as Array<{ target?: { tabId?: number; allFrames?: boolean }; files?: string[]; world?: string }>
+    ).filter((item) => item.target?.tabId === 7)
+    expect(tab7Injections).toEqual([
+      expect.objectContaining({
+        target: { tabId: 7, allFrames: true },
+        files: ['page/main-hook.js'],
+        world: 'MAIN',
+      }),
+      expect.objectContaining({
+        target: { tabId: 7, allFrames: true },
+        files: ['page/content.js'],
+        world: 'ISOLATED',
+      }),
+    ])
+  })
 })
 
 describe('sweeping', () => {

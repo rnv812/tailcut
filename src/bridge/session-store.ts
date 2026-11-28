@@ -197,6 +197,16 @@ interface SourceState {
    * a moment later.
    */
   refused: boolean
+  /** Disambiguates distinct feed clips on one URL that share codecs and rounded duration. */
+  splitOrdinal?: number
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false
+  for (let at = 0; at < left.byteLength; at++) {
+    if (left[at] !== right[at]) return false
+  }
+  return true
 }
 
 /**
@@ -1084,8 +1094,10 @@ export class SessionStore {
    * write it on.
    */
   private declaredDurations = new Map<string, number>()
-  /** Encrypted media was seen on this page: see refuseEncrypted. Once set, it is never cleared. */
+  /** Encrypted media was seen at `encryptedAtUrl`; cleared only when an SPA moves to another URL. */
   private encryptedSeen = false
+  private encryptedAtUrl: string | null = null
+  private currentUrl = ''
   /** Nothing is taken in at all when recording mode disables this page. See pauseIntake(). */
   private paused = false
   /** sourceId → the largest player it has been measured in; see sawPlayer(). */
@@ -1175,6 +1187,8 @@ export class SessionStore {
    */
   append(input: AppendInput): void {
     if (this.paused) return
+    const normalizedInputUrl = normalizeUrl(input.url)
+    if (normalizedInputUrl) this.currentUrl = normalizedInputUrl
 
     // Nothing of a protected page is read at all — not even to keep a reader in its place. This
     // is the one refusal that never turns (see refuseEncrypted), so there is no later verdict for
@@ -1236,6 +1250,8 @@ export class SessionStore {
    * than twice a second.
    */
   plain(input: PlainInput): void {
+    const normalizedPageUrl = normalizeUrl(input.pageUrl)
+    if (normalizedPageUrl) this.currentUrl = normalizedPageUrl
     // The one road the hook does not stand on: nothing of an ordinary file passes through the
     // MAIN world, so the recording switch reaches it only here. Without this line a denied host
     // playing a plain <video src> would go on being recorded and offered for saving.
@@ -1856,15 +1872,33 @@ export class SessionStore {
    * has already gone by.
    */
   pageIsAt(url: string, title: string): void {
+    const normalized = normalizeUrl(url)
+    if (normalized) {
+      this.currentUrl = normalized
+      if (this.encryptedSeen) {
+        if (this.encryptedAtUrl === null) {
+          this.encryptedAtUrl = normalized
+        } else if (this.encryptedAtUrl !== normalized) {
+          this.encryptedSeen = false
+          this.encryptedAtUrl = null
+        }
+      }
+    }
+
     this.followTo(url, title)
 
     // An empty title is not news but the absence of it: a page that has not filled in its <title>
     // yet, or a frame that never will. Erasing a name we already have for it would be a loss.
     if (!title) return
 
-    const normalized = normalizeUrl(url)
     for (const session of this.sessions.values()) {
-      if (normalizeUrl(session.url) === normalized && !session.sourceTitle) session.title = title
+      if (normalizeUrl(session.url) === normalized && !session.sourceTitle && session.title !== title) {
+        session.title = title
+        this.onDescribe?.({ key: session.key, title })
+      }
+    }
+    for (const held of this.probation.values()) {
+      if (normalizeUrl(held.url) === normalized) held.title = title
     }
   }
 
@@ -1898,14 +1932,65 @@ export class SessionStore {
    * An address nothing else stands at. A session already keyed there was opened by material of
    * its own, and that video is accounted for: this stream is not it.
    */
+  private canFollowSession(session: StoredSession): boolean {
+    if (!session.confirmed) return true
+    // If a reused <video> promoted a brand-new stream right before the SPA updated location.href,
+    // an older confirmed session already accounts for the previous address.
+    if (session.lastSeenAt - session.createdAt >= 5_000) return false
+    const sessionUrl = normalizeUrl(session.url)
+    for (const other of this.sessions.values()) {
+      if (
+        other !== session &&
+        other.confirmed &&
+        other.createdAt <= session.createdAt &&
+        normalizeUrl(other.url) === sessionUrl
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   private followTo(url: string, title: string): void {
+    const normalized = normalizeUrl(url)
     let freshest: StoredSession | undefined
     for (const session of this.sessions.values()) {
       if (!freshest || session.lastSeenAt > freshest.lastSeenAt) freshest = session
     }
 
-    if (!freshest || freshest.confirmed) return
-    if (normalizeUrl(freshest.url) === normalizeUrl(url)) return
+    let freshestHeld: { sourceId: string; held: Probation } | undefined
+    for (const [sourceId, held] of this.probation) {
+      if (held.retainedBytes <= 0) continue
+      if (!freshestHeld || held.lastSeenAt > freshestHeld.held.lastSeenAt) {
+        freshestHeld = { sourceId, held }
+      }
+    }
+
+    if (
+      freshestHeld &&
+      (!freshest ||
+        freshestHeld.held.lastSeenAt >= freshest.lastSeenAt ||
+        !this.canFollowSession(freshest))
+    ) {
+      const { sourceId, held } = freshestHeld
+      const source = this.sources.get(sourceId)
+      if (source && normalizeUrl(held.url) !== normalized) {
+        const key = sessionKey({
+          url,
+          codecs: source.codecs,
+          durationSeconds: source.durationSeconds,
+        })
+        if (!this.sessions.has(key)) {
+          held.url = url
+          held.title = title
+          source.url = normalized
+        }
+      }
+      return
+    }
+
+    if (!freshest || !this.canFollowSession(freshest)) return
+    if (normalizeUrl(freshest.url) === normalized) return
     if (!freshest.tracks.some((track) => track.map.runs().length > 0)) return
 
     const source = this.sources.get([...freshest.sources][0] ?? '')
@@ -1928,12 +2013,14 @@ export class SessionStore {
 
     // The sources move with it, or the next init at the new address would read as a move to
     // another video and clear the headers of a stream that never stopped (see sourceFor).
-    const normalized = normalizeUrl(url)
     for (const sourceId of freshest.sources) {
       const feeding = this.sources.get(sourceId)
-      if (!feeding) continue
-      feeding.key = key
-      feeding.url = normalized
+      if (feeding) {
+        feeding.key = key
+        feeding.url = normalized
+        feeding.splitOrdinal = undefined
+      }
+      this.applyMediaTitle(freshest, sourceId)
     }
   }
 
@@ -2142,6 +2229,7 @@ export class SessionStore {
 
   refuseEncrypted(): void {
     this.encryptedSeen = true
+    this.encryptedAtUrl = this.currentUrl || null
 
     // Everything, and not only what is listed: material under review is out of the list already
     // (see Probation), and a verdict turning would hand it straight back.
@@ -2454,8 +2542,10 @@ export class SessionStore {
 
     const url = normalizeUrl(input.url)
     if (source.url !== url) {
+      if (source.url !== '') this.mediaTitles.delete(input.sourceId)
       source.url = url
       source.key = ''
+      source.splitOrdinal = undefined
       source.codecs = []
       source.buffers.clear()
       source.headers.clear()
@@ -2482,14 +2572,46 @@ export class SessionStore {
    * time: the video buffer opens first and the audio one a moment later, and only together do
    * they describe the video.
    */
+  private shouldSplitFromFrozen(
+    target: StoredSession,
+    source: SourceState,
+    sourceId: string,
+  ): boolean {
+    if (target.sources.has(sourceId)) return false
+    if (!target.confirmed || target.sources.size === 0) return false
+    for (const existingId of target.sources) {
+      if (!this.rejected.has(existingId)) return false
+    }
+    for (const header of source.headers.values()) {
+      const matching = target.tracks.find((track) => track.representation === header.representation)
+      if (matching && (!sameBytes(matching.initBytes, header.initBytes) || matching.map.runs().length > 0)) {
+        return true
+      }
+    }
+    return false
+  }
+
   private bind(source: SourceState, sourceId: string, context: PageContext): StoredSession {
-    const key = sessionKey({
+    const baseKey = sessionKey({
       url: context.url,
       codecs: source.codecs,
       durationSeconds: source.durationSeconds,
     })
 
     const previous = this.sessions.get(source.key)
+    let key = source.splitOrdinal !== undefined ? `${baseKey}#${source.splitOrdinal}` : baseKey
+    if (source.splitOrdinal === undefined) {
+      const existingAtBase = this.sessions.get(baseKey)
+      if (existingAtBase && existingAtBase !== previous && this.shouldSplitFromFrozen(existingAtBase, source, sourceId)) {
+        let ordinal = 2
+        while (this.sessions.has(`${baseKey}#${ordinal}`) && this.sessions.get(`${baseKey}#${ordinal}`) !== previous) {
+          ordinal++
+        }
+        source.splitOrdinal = ordinal
+        key = `${baseKey}#${ordinal}`
+      }
+    }
+
     if (previous && previous.key === key) {
       this.join(previous, sourceId)
       return previous

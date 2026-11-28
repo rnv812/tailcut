@@ -22,7 +22,7 @@ beforeAll(() => {
     // Build from scratch. With a warm dist, the suite would only test rebuilding over an existing
     // tree and would miss a build that cannot start on a clean clone.
     rmSync('dist', { recursive: true, force: true })
-    execFileSync('npm', ['run', 'build'], { stdio: 'pipe', timeout: BUILD_TIMEOUT_MS })
+    execFileSync(process.execPath, ['build.mjs'], { stdio: 'pipe', timeout: BUILD_TIMEOUT_MS })
   } catch (cause) {
     buildFailure = new Error(`the build failed, so there is nothing to test:\n${buildFailureText(cause)}`)
   }
@@ -76,6 +76,7 @@ type ContentScript = {
   run_at: string
   world: string
   all_frames: boolean
+  match_about_blank?: boolean
 }
 
 const contentScript = (js: string): ContentScript => {
@@ -87,6 +88,7 @@ const contentScript = (js: string): ContentScript => {
 
 const distScripts = (): string[] =>
   readdirSync('dist', { recursive: true, encoding: 'utf8' })
+    .map((rel) => rel.replaceAll('\\', '/'))
     .filter((rel) => rel.endsWith('.js'))
     .sort()
 
@@ -350,7 +352,7 @@ describe('build', () => {
     const stale = 'dist/page/renamed-entry.js'
     writeFileSync(stale, 'globalThis.__tailcut_stale = true\n')
 
-    execFileSync('npm', ['run', 'build'], { stdio: 'pipe' })
+    execFileSync(process.execPath, ['build.mjs'], { stdio: 'pipe' })
 
     expect(existsSync(stale), `${stale} survived the build and will be shipped`).toBe(false)
     expect(distScripts()).toEqual(await shippedScripts())
@@ -399,6 +401,7 @@ describe('manifest', () => {
     expect(hook.world).toBe('MAIN')
     expect(hook.run_at).toBe('document_start')
     expect(hook.all_frames).toBe(true)
+    expect(hook.match_about_blank).toBe(true)
   })
 
   it('runs the watcher in the isolated world', () => {
@@ -406,6 +409,7 @@ describe('manifest', () => {
     expect(content.world).toBe('ISOLATED')
     expect(content.run_at).toBe('document_start')
     expect(content.all_frames).toBe(true)
+    expect(content.match_about_blank).toBe(true)
   })
 
   it('declares every content script exactly once and in its own world', () => {

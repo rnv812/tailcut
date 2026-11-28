@@ -20,6 +20,7 @@ import {
   type SessionSummary,
   type ThumbnailResult,
 } from '../shared/protocol'
+import { beginDownloadRevoke } from '../shared/download-revoke'
 import { memoryCeilingFor, siteAllows, termsAccepted } from '../shared/settings'
 import { liveSettings } from '../shared/settings-store'
 import { HistoryWriter, historyWorker } from './history-writer'
@@ -389,6 +390,7 @@ async function save(key: string): Promise<SaveResult> {
   const note = written.note
 
   const url = URL.createObjectURL(new Blob([file], { type: 'video/mp4' }))
+  const revoker = beginDownloadRevoke(url, REVOKE_DELAY_MS)
 
   // Awaited rather than answered from inside the callback: the one way out of a request is the
   // value it returns. What may not move out of the callback is the failure — chrome.runtime
@@ -412,7 +414,8 @@ async function save(key: string): Promise<SaveResult> {
         // as "this recording may be gone from the page" while it sat in the registry recording on.
         const detail = failed ? chrome.runtime.lastError?.message : undefined
 
-        setTimeout(() => URL.revokeObjectURL(url), failed ? 0 : REVOKE_DELAY_MS)
+        if (failed) revoker.abort()
+        else revoker.watch(downloadId)
 
         const result: SaveResult = failed ? { ok: false, reason: 'refused' } : { ok: true }
         if (detail) result.detail = detail
@@ -679,12 +682,18 @@ function receiveControl(event: MessageEvent): void {
   if (isContentToBridge(data)) {
     if (data.type === 'tc:context') {
       pageContext = { url: data.url, title: data.title }
+      const wasEncrypted = store.encrypted
       // The sessions of this page take the title on as well. A session is signed at the moment its
       // first init segment arrives, and the page learns its own title later than that: recording
       // starts at document_start, and a single-page application loads the next video without a
       // navigation. Left to the moment of opening alone, the popup would say "Untitled" for a
       // video that has a name, and the saved file would be named after nothing.
       store.pageIsAt(pageContext.url, pageContext.title)
+      if (wasEncrypted && !store.encrypted && refusalTold) {
+        refusalTold = false
+        const lifted: BridgeToPage = { type: 'tc:refused', on: false }
+        window.parent.postMessage(lifted, '*')
+      }
       contextKnown = true
       // The address decides whether anything is recorded here, so the answer is worked out when the
       // address arrives and again whenever it changes — never before it, and never on a timer.

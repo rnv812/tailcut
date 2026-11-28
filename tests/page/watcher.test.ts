@@ -1432,4 +1432,128 @@ describe('the watcher judges by the current detection settings', () => {
       { sourceId: 'plain:https://cdn.example/clip.mp4', verdict: 'reject' },
     ])
   })
+
+  it('promotes a muted looping clip in a custom player while still rejecting a marketing banner', async () => {
+    const watcher = await startWatcher()
+    const slider = {
+      localName: 'div',
+      getAttribute: (name: string) => (name === 'role' ? 'slider' : null),
+    }
+    const playerShell = {
+      localName: 'div',
+      parentElement: null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => box(640, 360),
+      querySelectorAll: () => [slider],
+    }
+    const customClip = fakeVideo({
+      src: 'blob:feed-clip',
+      currentSrc: 'blob:feed-clip',
+      muted: true,
+      loop: true,
+      controls: false,
+      parentElement: playerShell,
+    })
+
+    const ctaButton = {
+      localName: 'button',
+      textContent: 'Buy now',
+      getAttribute: () => null,
+    }
+    const heroSection = {
+      localName: 'section',
+      parentElement: null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => box(1280, 720),
+      querySelectorAll: () => [ctaButton],
+    }
+    const heroBanner = fakeVideo({
+      src: 'blob:hero-banner',
+      currentSrc: 'blob:hero-banner',
+      muted: true,
+      loop: true,
+      controls: false,
+      box: box(1280, 720),
+      parentElement: heroSection,
+    })
+
+    place(watcher, customClip, 's-clip')
+    place(watcher, heroBanner, 's-hero')
+    tick(13)
+
+    expect(watcher.seen).toEqual([
+      { sourceId: 's-hero', verdict: 'reject' },
+      { sourceId: 's-clip', verdict: 'promote' },
+    ])
+  })
+
+  it('reports encrypted media again after the SPA navigates to a new address', async () => {
+    const watcher = await startWatcher()
+    const loc = { href: 'https://site.example/drm-1' }
+    vi.stubGlobal('location', loc)
+
+    const first = fakeVideo({ src: 'blob:drm-1', currentSrc: 'blob:drm-1' })
+    place(watcher, first, 's-drm-1')
+    tick()
+    fire(first, 'encrypted')
+    fire(first, 'encrypted')
+    expect(watcher.encrypted.times).toBe(1)
+
+    loc.href = 'https://site.example/drm-2'
+    const second = fakeVideo({ src: 'blob:drm-2', currentSrc: 'blob:drm-2' })
+    place(watcher, second, 's-drm-2')
+    tick()
+    fire(second, 'encrypted')
+    expect(watcher.encrypted.times).toBe(2)
+  })
+
+  it('uses MediaSession metadata as fallback only when a single video is actively playing', async () => {
+    const watcher = await startWatcher()
+    vi.stubGlobal('navigator', {
+      mediaSession: { metadata: { title: 'Clean MediaSession Title' } },
+    })
+
+    const single = fakeVideo({ src: 'blob:m1', currentSrc: 'blob:m1' })
+    place(watcher, single, 's-m1')
+    tick()
+    expect(watcher.media).toEqual([{ sourceId: 's-m1', title: 'Clean MediaSession Title' }])
+
+    // With two active videos on screen, page-wide MediaSession metadata must not be guessed onto the second
+    vi.stubGlobal('navigator', {
+      mediaSession: { metadata: { title: 'Ambiguous Page Title' } },
+    })
+    const second = fakeVideo({ src: 'blob:m2', currentSrc: 'blob:m2' })
+    place(watcher, second, 's-m2')
+    tick()
+    expect(watcher.media).toEqual([{ sourceId: 's-m1', title: 'Clean MediaSession Title' }])
+  })
+
+  it('resets accumulated play time when a reused video element switches stream on a new SPA address', async () => {
+    const watcher = await startWatcher()
+    const loc = { href: 'https://site.example/shorts/1' }
+    vi.stubGlobal('location', loc)
+
+    const reused = fakeVideo({ src: 'blob:short-1', currentSrc: 'blob:short-1' })
+    place(watcher, reused, 's-short-1')
+    tick(13)
+    expect(watcher.seen).toEqual([{ sourceId: 's-short-1', verdict: 'promote' }])
+
+    // SPA navigates to the next short and swaps the blob URL on the same <video> element
+    loc.href = 'https://site.example/shorts/2'
+    reused.src = 'blob:short-2'
+    reused.currentSrc = 'blob:short-2'
+    watcher.registerSource('s-short-2', 'blob:short-2')
+    tick()
+
+    // s-short-2 must hold until watched for its own grace period rather than promoting on tick 1
+    expect(watcher.seen).toEqual([
+      { sourceId: 's-short-1', verdict: 'promote' },
+      { sourceId: 's-short-1', verdict: 'reject' },
+    ])
+
+    tick(12)
+    expect(watcher.seen.at(-1)).toEqual({ sourceId: 's-short-2', verdict: 'promote' })
+  })
 })
+
+

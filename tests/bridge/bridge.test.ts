@@ -202,7 +202,13 @@ function variantOf(
   const fields = value as Record<string, unknown>
 
   if (fields.type === 'tc:ready' && Object.keys(fields).length === 1) return 'tc:ready'
-  if (fields.type === 'tc:refused' && Object.keys(fields).length === 1) return 'tc:refused'
+  if (
+    fields.type === 'tc:refused' &&
+    (Object.keys(fields).length === 1 ||
+      (Object.keys(fields).length === 2 && typeof fields.on === 'boolean'))
+  ) {
+    return 'tc:refused'
+  }
   if (fields.type === 'tc:recording' && Object.keys(fields).length === 1) return 'tc:recording'
   // The one bit of the settings the hook is given, and the one message of this side that turns.
   // Its shape is checked as strictly as the others': anything more than the bit would be the
@@ -1340,7 +1346,32 @@ describe('the bridge refuses a page that plays encrypted media', () => {
       { type: 'tc:recording' },
     ])
   })
+
+  it('lifts the refusal when an SPA moves to another address, but never on the same one', async () => {
+    const win = await loadBridge()
+    win.context('https://site.example/drm', 'Protected film')
+    encrypted(win)
+    expect((await win.answer()).encrypted).toBe(true)
+
+    // Polling the same address keeps the refusal standing.
+    win.context('https://site.example/drm?t=15', 'Protected film')
+    win.append(initBytes, 's1')
+    win.append(seg1Bytes, 's1')
+    expect((await win.answer()).encrypted).toBe(true)
+    expect(await win.list()).toEqual([])
+
+    // Navigating to a different page inside the SPA resets refusal and tells the hook to copy again.
+    win.context('https://site.example/free-clip', 'Clear trailer')
+    expect(win.said()).toContainEqual({ type: 'tc:refused', on: false })
+    win.append(initBytes, 's2')
+    win.append(seg1Bytes, 's2')
+    const answer = await win.answer()
+    expect(answer.encrypted).toBeUndefined()
+    expect(answer.sessions).toHaveLength(1)
+    expect(answer.sessions[0]!.title).toBe('Clear trailer')
+  })
 })
+
 
 describe('a page holding a player the extension could not reach', () => {
   it('says so in the answer, and says nothing of the sort before it is told', async () => {
@@ -1780,6 +1811,32 @@ describe('the bridge saves what it collected as a file', () => {
     expect(win.revoked, 'the blob address was not revoked: the file stayed in memory').toEqual([
       win.downloads[0]!.url,
     ])
+  })
+
+  it('keeps the blob address alive past 60 seconds while onChanged has not yet reported completion', async () => {
+    vi.useFakeTimers()
+    const win = await loadBridge()
+    const listeners = new Set<(delta: { id: number; state?: { current: string } }) => void>()
+    const downloadsApi = (globalThis as unknown as { chrome: { downloads: Record<string, unknown> } })
+      .chrome.downloads
+    downloadsApi.onChanged = {
+      addListener: (fn: (delta: { id: number; state?: { current: string } }) => void) =>
+        listeners.add(fn),
+      removeListener: (fn: (delta: { id: number; state?: { current: string } }) => void) =>
+        listeners.delete(fn),
+    }
+
+    win.context()
+    win.append(initBytes)
+    win.append(seg1Bytes)
+    await win.save(keyFor(PAGE_URL))
+
+    vi.advanceTimersByTime(120_000)
+    expect(win.revoked, 'the blob address was revoked while the download was still in progress').toEqual([])
+
+    for (const listener of [...listeners]) listener({ id: 1, state: { current: 'complete' } })
+    expect(win.revoked).toEqual([win.downloads[0]!.url])
+    expect(listeners.size).toBe(0)
   })
 
   it('revokes the blob address at once after a refusal', async () => {

@@ -1,5 +1,5 @@
 const MAX_LABEL_IDS = 4
-const MAX_ANCESTORS = 6
+const MAX_ANCESTORS = 12
 const MAX_DESCENDANTS = 64
 const MAX_DEPTH = 4
 const MAX_TITLE_CODE_POINTS = 240
@@ -26,7 +26,15 @@ function tokens(element: Element, name: string): string[] {
 
 function isMediaContainer(element: Element): boolean {
   const tag = element.localName.toLowerCase()
-  if (tag === 'article' || tag === 'figure' || attribute(element, 'role') === 'article') {
+  const role = attribute(element, 'role')
+  if (
+    tag === 'article' ||
+    tag === 'figure' ||
+    role === 'article' ||
+    (role === 'listitem' && tag !== 'li') ||
+    tag.endsWith('-renderer') ||
+    tag.endsWith('-post')
+  ) {
     return true
   }
 

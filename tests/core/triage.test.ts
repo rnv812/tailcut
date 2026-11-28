@@ -270,3 +270,22 @@ describe('triage — a page that plays its sound in another element', () => {
     expect(triage({ ...half, soundApart: true }, STRICT)).toBe('reject')
   })
 })
+
+describe('triage — a custom player whose muted clip loops without native controls', () => {
+  const clip = { ...base, muted: true, loop: true, controls: false, playedSeconds: 60 }
+
+  it('records a muted looping clip when the page wraps it in custom player controls', () => {
+    expect(triage(clip, BALANCED)).toBe('reject')
+    expect(triage({ ...clip, customControls: true }, BALANCED)).toBe('promote')
+    expect(triage({ ...clip, customControls: true }, LOOSE)).toBe('promote')
+  })
+
+  it('still serves out the grace period and respects every other filter rule', () => {
+    expect(triage({ ...clip, customControls: true, playedSeconds: 2 }, BALANCED)).toBe('hold')
+    expect(triage({ ...clip, customControls: true }, STRICT)).toBe('reject')
+    expect(triage({ ...clip, customControls: true, widthPx: 180 }, BALANCED)).toBe('reject')
+    expect(triage({ ...clip, customControls: true, visible: false }, BALANCED)).toBe('reject')
+    expect(triage({ ...clip, customControls: true, hasDrm: true }, BALANCED)).toBe('reject')
+  })
+})
+

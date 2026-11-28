@@ -479,9 +479,10 @@ export function installWorkerHook(send: Send): void {
   const receive = (message: FromWorker, revoke: () => void): void => {
     if (message.type === 'tc:worker-ready') return revoke()
     if (message.type === 'tc:worker-failed') {
-      // The wrapper could not load the page's own script. Nothing here can undo that for the
-      // worker it happened to, but every worker after it is left alone.
-      blobWorkersAllowed = false
+      // The blob wrapper itself ran — proving CSP allows blob workers — and only the target
+      // worker's own script failed to load (for example, an analytics worker blocked by an
+      // adblocker). Clean up its blob URL without disabling wrapping for later player workers.
+      revoke()
       return
     }
     if (message.type === 'tc:worker') return send({ type: 'tc:worker', sourceId: message.sourceId })

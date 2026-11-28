@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { workerShimSource, type ShimConfig } from '../../src/page/worker-hook'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { installWorkerHook, workerShimSource, type ShimConfig } from '../../src/page/worker-hook'
 
 /**
  * The half of the hook that runs inside a page's worker.
@@ -502,3 +502,68 @@ describe('the base address of a wrapped worker', () => {
     expect(realm.fetched).toEqual(['segment-1.m4s'])
   })
 })
+
+describe('installWorkerHook and a third-party worker whose own script failed to load', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps wrapping later workers when an adblocked worker reports tc:worker-failed', async () => {
+    const built: Array<{ url: string; ports: MessagePort[] }> = []
+    class FakeWorker {
+      url: string
+      ports: MessagePort[] = []
+      constructor(url: string | URL) {
+        this.url = String(url)
+        built.push({ url: this.url, ports: this.ports })
+      }
+      postMessage(_data: unknown, transfer: Transferable[] = []): void {
+        for (const item of transfer) this.ports.push(item as MessagePort)
+      }
+      terminate(): void {}
+    }
+
+    let blobs = 0
+    const origCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+    const origRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: () => `blob:https://site.example/shim-${++blobs}`,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: () => undefined,
+    })
+
+    try {
+      const win = { Worker: FakeWorker } as unknown as Window & typeof globalThis
+      vi.stubGlobal('window', win)
+      vi.stubGlobal('document', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })
+      vi.stubGlobal('location', new URL('https://site.example/watch'))
+      vi.stubGlobal('HTMLMediaElement', { prototype: {} })
+
+      installWorkerHook(() => undefined)
+      // Wait for the first task so askAboutBlobWorkers() settles blobWorkersAllowed = true.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      // First worker: analytics/ad worker wrapped in blob shim, whose importScripts fails (adblocked).
+      new win.Worker('https://site.example/analytics-worker.js')
+      expect(built.at(-1)!.url).toMatch(/^blob:https:\/\/site\.example\/shim-/)
+      built.at(-1)!.ports[0]!.postMessage({ type: 'tc:worker-failed' })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      // Second worker: the real video player worker MUST still be wrapped!
+      new win.Worker('https://site.example/player-worker.js')
+      expect(built.at(-1)!.url).toMatch(/^blob:https:\/\/site\.example\/shim-/)
+    } finally {
+      if (origCreate) Object.defineProperty(URL, 'createObjectURL', origCreate)
+      if (origRevoke) Object.defineProperty(URL, 'revokeObjectURL', origRevoke)
+    }
+  })
+})
+

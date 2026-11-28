@@ -12,6 +12,8 @@ interface Watched {
   element: HTMLMediaElement
   playedSeconds: number
   lastTick: number
+  lastSourceId?: string
+  lastHref?: string
 }
 
 const watched = new Map<HTMLMediaElement, Watched>()
@@ -272,6 +274,53 @@ function sourceIdOf(element: HTMLMediaElement): string | null {
   )
 }
 
+const MEDIA_CONTROL_WORDS =
+  /mute|unmute|sound|volume|audio|play|pause|fullscreen|pip|seek|scrub|звук|громк|плеер|воспроизв|пауз|экран/i
+
+const PAGE_LANDMARKS = new Set(['body', 'html', 'main', 'header', 'footer', 'nav'])
+
+/**
+ * Whether a `<video>` without native `controls` sits inside a custom player overlay rather than a
+ * silent decorative banner. Checks only bounded ancestors whose layout box wraps the player, and
+ * requires media-specific controls (sliders/scrubbers, toggle buttons, or media-labelled buttons)
+ * so marketing hero sections with CTA buttons stay rejected.
+ */
+function hasCustomControls(
+  element: HTMLMediaElement,
+  rect: { width: number; height: number },
+): boolean {
+  const ownLabel = (element.getAttribute?.('aria-label') ?? element.ariaLabel ?? '').trim()
+  if (ownLabel) return true
+  if (!(rect.width > 0 && rect.height > 0)) return false
+
+  let current = element.parentElement as Element | null
+  for (let depth = 0; current && depth < 4; depth++, current = current.parentElement) {
+    const tag = current.localName ?? ''
+    if (PAGE_LANDMARKS.has(tag)) break
+
+    const box = current.getBoundingClientRect?.()
+    if (box && (box.width > rect.width * 1.6 || box.height > rect.height * 1.6)) continue
+    if (typeof current.querySelectorAll !== 'function') continue
+
+    const candidates = current.querySelectorAll(
+      '[role="slider"],input[type="range"],[role="progressbar"],button,[role="button"]',
+    )
+    let checked = 0
+    for (const control of candidates) {
+      if (++checked > 24) break
+      const controlTag = control.localName ?? ''
+      const role = control.getAttribute?.('role') ?? ''
+      if (role === 'slider' || role === 'progressbar' || controlTag === 'input') return true
+      if (control.getAttribute?.('aria-pressed') !== null && control.getAttribute?.('aria-pressed') !== undefined) {
+        return true
+      }
+      const label = `${control.getAttribute?.('aria-label') ?? ''} ${control.getAttribute?.('title') ?? ''}`
+      if (MEDIA_CONTROL_WORDS.test(label)) return true
+    }
+  }
+  return false
+}
+
 function signalsOf(state: Watched, soundApart: boolean): VideoSignals {
   const element = state.element
   const rect = element.getBoundingClientRect()
@@ -282,12 +331,16 @@ function signalsOf(state: Watched, soundApart: boolean): VideoSignals {
     rect.right > 0 &&
     rect.top < innerHeight &&
     rect.left < innerWidth
+  const muted = element.muted || element.volume === 0
 
   return {
     widthPx: Math.round(rect.width),
-    muted: element.muted || element.volume === 0,
+    muted,
     loop: element.loop,
     controls: element.controls,
+    ...(muted && element.loop && !element.controls && hasCustomControls(element, rect)
+      ? { customControls: true }
+      : {}),
     visible: onScreen && document.visibilityState === 'visible',
     playing: !element.paused && !element.ended && element.readyState >= 2,
     playedSeconds: state.playedSeconds,
@@ -404,8 +457,10 @@ export function startWatching(
 
   /** Whether the page has already been declared unrecordable. */
   let saidUnreachable = false
-  /** Whether the page has already been declared protected: the refusal never turns. */
-  let saidEncrypted = false
+  /** Address at which this frame was last declared protected; resets if an SPA navigates on. */
+  let encryptedAtHref: string | null = null
+  const currentHref = (): string =>
+    typeof location === 'object' && location !== null ? String(location.href ?? '') : ''
   /** Soundtrack source → the one ordinary picture it was heard beside. Kept across a pause. */
   const soundPictures = new Map<string, string>()
   /** Pictures known to have played with a separate soundtrack; the source-scoped triage signal. */
@@ -428,8 +483,9 @@ export function startWatching(
     // player of tv.apple.com. Every element this watcher can reach is reached here, and one it
     // cannot reach is one whose stream is refused anyway (see the unclaimed streams below).
     video.addEventListener('encrypted', () => {
-      if (saidEncrypted) return
-      saidEncrypted = true
+      const href = currentHref()
+      if (encryptedAtHref === href) return
+      encryptedAtHref = href
       onEncrypted()
     })
   }
@@ -560,11 +616,16 @@ export function startWatching(
         activeMedia.set(sourceId, { element, playedSeconds: measured.signals.playedSeconds })
       }
     }
+    const mediaSessionTitle =
+      activeMedia.size === 1 && typeof navigator === 'object' && navigator !== null
+        ? ((navigator as { mediaSession?: { metadata?: { title?: string } | null } }).mediaSession
+            ?.metadata?.title ?? '')
+        : ''
     for (const [sourceId, media] of activeMedia) {
       const attempts = mediaAttempts.get(sourceId) ?? 0
       if (attempts >= 6 && mediaPoll % MEDIA_TITLE_RETRY_POLLS !== 0) continue
 
-      const title = mediaTitleOf(media.element)
+      const title = mediaTitleOf(media.element, mediaSessionTitle)
       mediaAttempts.set(sourceId, title ? 6 : Math.min(6, attempts + 1))
       if (!title || mediaTold.get(sourceId) === title) continue
       mediaTold.set(sourceId, title)
@@ -596,8 +657,26 @@ export function startWatching(
 
       const measured = measurements.get(element)!
       const plain = measured.plain
+      const sourceId = sourceIdOf(element)
+      const currentId = sourceId ?? plain?.sourceId
+      const href = currentHref()
+      if (
+        currentId &&
+        state.lastSourceId &&
+        currentId !== state.lastSourceId &&
+        state.lastHref !== undefined &&
+        href !== state.lastHref
+      ) {
+        state.playedSeconds = 0
+      }
+      if (currentId) {
+        state.lastSourceId = currentId
+        state.lastHref = href
+      }
+
       const signals = {
         ...measured.signals,
+        playedSeconds: state.playedSeconds,
         soundApart: plain ? picturesWithSound.has(plain.sourceId) : false,
       }
       // Time since the previous poll has already played, so include it in this verdict. Adding it
@@ -608,7 +687,6 @@ export function startWatching(
         signals.playedSeconds = state.playedSeconds
       }
 
-      const sourceId = sourceIdOf(element)
       if (sourceId) {
         claimed.add(sourceId)
         measure(sourceId, signals.widthPx)

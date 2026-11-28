@@ -67,4 +67,18 @@ describe('mediaTitleOf', () => {
 
     expect(mediaTitleOf(bounded, 'Only bounded fallback')).toBe('Only bounded fallback')
   })
+
+  it('reaches captions on deeply nested modern feed cards and custom renderer elements', () => {
+    document.body.innerHTML = `
+      <ytd-reel-video-renderer>
+        <h2>Shorts caption from custom renderer</h2>
+        <div><div><div><div><div><div><div><div><div>
+          <video id="deep"></video>
+        </div></div></div></div></div></div></div></div></div>
+      </ytd-reel-video-renderer>
+    `
+
+    expect(mediaTitleOf(video('deep'))).toBe('Shorts caption from custom renderer')
+  })
 })
+

@@ -861,7 +861,25 @@ describe('the recording switch', () => {
       0,
     )
   })
+
+  it('resumes copying when the bridge lifts the refusal after an SPA navigation', async () => {
+    const page = installPage()
+    await importHook()
+    const { sourceBuffer } = openSource(page)
+
+    page.deliver({ type: 'tc:refused' })
+    page.deliver({ type: 'tc:refused', on: false }, 'https://site.example')
+    sourceBuffer.appendBuffer(segment(512))
+    await flush()
+    expect(page.of('tc:append'), 'a site message lifted the refusal').toHaveLength(0)
+
+    page.deliver({ type: 'tc:refused', on: false })
+    sourceBuffer.appendBuffer(segment(512))
+    await flush()
+    expect(page.of('tc:append')).toHaveLength(1)
+  })
 })
+
 
 /**
  * A buffer that says who read it: the page's own view, with a count of the times its bytes were

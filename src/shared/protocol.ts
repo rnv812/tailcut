@@ -423,6 +423,8 @@ export interface SessionList {
  */
 export interface PageRefused {
   type: 'tc:refused'
+  /** False lifts a prior refusal after an SPA moves to a new page address. */
+  on?: boolean
 }
 
 /**
