@@ -10,11 +10,18 @@ export class CodecFailure extends Error {
   }
 }
 
-/** The one encoder refusal that a CPU-backed copy can change. */
+/**
+ * An encoder refusal on a frame rather than on `configure`, which a CPU-backed copy can change.
+ *
+ * Platform encoders sanitize their status message to bare `Encoding error.`, and Chromium's
+ * `VideoFrameConverter` reports unsupported or un-mappable decoder surfaces with an empty status
+ * message too — so GPU/WMF-decoded frames fail as `OperationError: Encoding error.`, not only
+ * `Unexpected frame format`. Creation and initialization refusals do not start with it.
+ */
 export const unexpectedFrameFormat = (failure: CodecFailure): boolean =>
   failure.stage === 'encode' &&
   failure.causeName === 'OperationError' &&
-  failure.causeMessage.includes('Unexpected frame format')
+  failure.causeMessage.startsWith('Encoding error.')
 
 /** A WebCodecs failure with enough context to identify which half of an export rejected which codec. */
 export function codecFailure(

@@ -366,7 +366,7 @@ const integrationCodecs = (
     failHardware?: boolean
     rejectUnnormalized?: boolean
     /** An encoder that refuses this configuration, with this error — or null to take it. */
-    refuse?: (config: VideoEncoderConfig) => Error | null
+    refuse?: (config: VideoEncoderConfig, normalized: boolean) => Error | null
   } = {},
 ): IntegrationCodecs => {
   const avcC = videoSampleEntry(INIT)!.children.get('avcC')!
@@ -406,10 +406,8 @@ const integrationCodecs = (
       return {
         encode(frame, options) {
           fakes.encoded += 1
-          if (
-            behavior.rejectUnnormalized &&
-            !(frame as unknown as { normalized?: boolean }).normalized
-          ) {
+          const normalized = Boolean((frame as unknown as { normalized?: boolean }).normalized)
+          if (behavior.rejectUnnormalized && !normalized) {
             const error = new Error('Encoding error. (Unexpected frame format.)')
             error.name = 'OperationError'
             on.error(error)
@@ -421,7 +419,7 @@ const integrationCodecs = (
             on.error(error)
             return
           }
-          const refused = behavior.refuse?.(config)
+          const refused = behavior.refuse?.(config, normalized)
           if (refused) {
             on.error(refused)
             return
@@ -1000,6 +998,90 @@ describe('encodeIo', () => {
     expect(fakes.encoderConfigs.map((config) => [config.codec, config.hardwareAcceleration])).toEqual([
       ['avc1.64001e', 'prefer-hardware'],
       ['avc1.64001e', 'prefer-software'],
+      [`vp09.00.${vp9Level(geometry)}.08`, 'prefer-software'],
+    ])
+    expect(parseInit(file!)!.tracks.map(({ codec }) => codec)).toEqual(['vp09'])
+  })
+
+  it('retries hardware H.264 with normalized frames when a GPU decoder frame fails with bare Encoding error.', async () => {
+    const reader = await fileSnapshot()
+    const source = (await openClipSource(reader, materialOf(reader.index)))!
+    const ctx = contextOf(source, 10)
+    const asked = clip({ in: 0, out: 2, mode: 'optimize', sound: false })
+    const geometry = geometryOf(asked.crop, ctx.frameSize, ctx.fps)
+    const request = requestsFor(
+      source,
+      [asked],
+      ctx,
+      new Map([[geometryKey(geometry), ladderChoice(geometry, 'h264-hw')]]),
+      false,
+    )[0]!
+    const fakes = integrationCodecs({
+      refuse: (_config, normalized) => {
+        if (normalized) return null
+        const error = new Error('Encoding error.')
+        error.name = 'OperationError'
+        return error
+      },
+    })
+
+    const file = await encodeIo(reader, fakes.codecs, integrationSurface, {
+      onPace: () => undefined,
+    }).encode(request, () => undefined, () => false)
+
+    expect(fakes.encoderConfigs.map((config) => [config.codec, config.hardwareAcceleration])).toEqual([
+      ['avc1.64001e', 'prefer-hardware'],
+      ['avc1.64001e', 'prefer-hardware'],
+    ])
+    expect(fakes.normalized).toBe(request.path.kind === 'encode' ? request.path.plan.kept : 0)
+    expect(parseInit(file!)!.tracks.map(({ codec }) => codec)).toEqual(['avc1'])
+  })
+
+  it('survives Yandex Browser where hardware H.264 fails, OpenH264 is missing, and VP9 needs normalized frames', async () => {
+    const reader = await fileSnapshot()
+    const source = (await openClipSource(reader, materialOf(reader.index)))!
+    const ctx = contextOf(source, 10)
+    const asked = clip({ in: 0, out: 2, mode: 'optimize', sound: false })
+    const geometry = geometryOf(asked.crop, ctx.frameSize, ctx.fps)
+    const request = requestsFor(
+      source,
+      [asked],
+      ctx,
+      new Map([[geometryKey(geometry), ladderChoice(geometry, 'h264-hw')]]),
+      false,
+    )[0]!
+    const fakes = integrationCodecs({
+      refuse: (config, normalized) => {
+        if (config.codec.startsWith('avc1') && config.hardwareAcceleration === 'prefer-hardware') {
+          const error = new Error('Encoding error.')
+          error.name = 'OperationError'
+          return error
+        }
+        if (config.codec.startsWith('avc1')) {
+          const error = new Error('Encoder initialization error. (Failed to create OpenH264 encoder.)')
+          error.name = 'OperationError'
+          return error
+        }
+        if (!normalized) {
+          const error = new Error('Encoding error.')
+          error.name = 'OperationError'
+          return error
+        }
+        return null
+      },
+    })
+
+    const file = await encodeIo(reader, fakes.codecs, integrationSurface, {
+      onPace: () => undefined,
+    }).encode(request, () => undefined, () => false)
+
+    // Hardware H.264 is retried once with CPU frames; missing OpenH264 is NOT retried; VP9 is
+    // retried with CPU frames and succeeds.
+    expect(fakes.encoderConfigs.map((config) => [config.codec, config.hardwareAcceleration])).toEqual([
+      ['avc1.64001e', 'prefer-hardware'],
+      ['avc1.64001e', 'prefer-hardware'],
+      ['avc1.64001e', 'prefer-software'],
+      [`vp09.00.${vp9Level(geometry)}.08`, 'prefer-software'],
       [`vp09.00.${vp9Level(geometry)}.08`, 'prefer-software'],
     ])
     expect(parseInit(file!)!.tracks.map(({ codec }) => codec)).toEqual(['vp09'])

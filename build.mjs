@@ -23,7 +23,7 @@ const packagedAacWorker = {
     build.onResolve({ filter: /^\.\.\/build\/aac$/ }, () => ({
       path: path.resolve('node_modules/@mediabunny/aac-encoder/dist/modules/build/aac.js'),
     }))
-    build.onLoad({ filter: /aac-encoder\/dist\/modules\/build\/aac\.js$/ }, async ({ path: file }) => ({
+    build.onLoad({ filter: /aac-encoder[\\/]dist[\\/]modules[\\/]build[\\/]aac\.js$/ }, async ({ path: file }) => ({
       // The published module mixes CommonJS exports with import.meta. Restore its ESM export.
       contents: (await readFile(file, 'utf8'))
         .replace('Object.defineProperty(exports, "__esModule", { value: true });', '')

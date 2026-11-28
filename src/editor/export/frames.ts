@@ -334,6 +334,8 @@ async function* walk(
  * are doing. That cap has already been mistaken once for a property of a codec.
  */
 export function liveCodecs(): Codecs {
+  let readbackCanvas: OffscreenCanvas | null = null
+  let readbackContext: OffscreenCanvasRenderingContext2D | null = null
   /** Both queues drain the same way; only the object they belong to differs. */
   const drainer = (
     codec: VideoDecoder | VideoEncoder,
@@ -402,36 +404,44 @@ export function liveCodecs(): Codecs {
         height: visible.height,
       }
 
-      // A hardware decoder may expose an opaque GPU frame: its `format` is null and neither
-      // `allocationSize()` nor `copyTo()` is supported, even when RGBA is explicitly requested.
-      // Canvas is the browser-provided readback path for that frame. `getImageData()` matters:
-      // constructing from the canvas itself could produce another opaque frame and send the retry
-      // around the same failure again.
-      if (frame.format === null) {
-        const canvas = new OffscreenCanvas(rect.width, rect.height)
-        const context = canvas.getContext('2d', { willReadFrequently: true })
-        if (!context) throw new Error('Could not create a canvas for CPU frame conversion.')
-        // A VideoFrame is rendered through its visible rectangle already. In the crop path that
-        // rectangle is the selected piece, so applying its coded x/y again would cut it twice.
-        context.drawImage(frame, 0, 0, rect.width, rect.height)
-        const pixels = context.getImageData(0, 0, rect.width, rect.height)
-        return new VideoFrame(pixels.data, {
-          format: 'RGBA',
-          codedWidth: rect.width,
-          codedHeight: rect.height,
-          timestamp: frame.timestamp,
-          ...(frame.duration === null ? {} : { duration: frame.duration }),
-        })
+      if (frame.format !== null) {
+        try {
+          const options: VideoFrameCopyToOptions = { format: 'RGBA', rect }
+          const bytes = new Uint8Array(frame.allocationSize(options))
+          const layout = await frame.copyTo(bytes, options)
+          return new VideoFrame(bytes, {
+            format: 'RGBA',
+            codedWidth: rect.width,
+            codedHeight: rect.height,
+            layout: [...layout],
+            timestamp: frame.timestamp,
+            ...(frame.duration === null ? {} : { duration: frame.duration }),
+          })
+        } catch {
+          // Some GPU-backed decoder frames name a pixel format and still refuse direct readback.
+        }
       }
 
-      const options: VideoFrameCopyToOptions = { format: 'RGBA', rect }
-      const bytes = new Uint8Array(frame.allocationSize(options))
-      const layout = await frame.copyTo(bytes, options)
-      return new VideoFrame(bytes, {
+      // A hardware or WMF decoder may expose an opaque GPU frame (`format` is null) or a texture
+      // whose `copyTo()` fails. Canvas is the browser-provided readback path for it, and
+      // `getImageData()` ensures the resulting VideoFrame lives in CPU memory rather than wrapping
+      // another GPU backing.
+      if (!readbackCanvas || !readbackContext) {
+        readbackCanvas = new OffscreenCanvas(rect.width, rect.height)
+        readbackContext = readbackCanvas.getContext('2d', { willReadFrequently: true })
+        if (!readbackContext) throw new Error('Could not create a canvas for CPU frame conversion.')
+      } else if (readbackCanvas.width !== rect.width || readbackCanvas.height !== rect.height) {
+        readbackCanvas.width = rect.width
+        readbackCanvas.height = rect.height
+      }
+      // A VideoFrame is rendered through its visible rectangle already. In the crop path that
+      // rectangle is the selected piece, so applying its coded x/y again would cut it twice.
+      readbackContext.drawImage(frame, 0, 0, rect.width, rect.height)
+      const pixels = readbackContext.getImageData(0, 0, rect.width, rect.height)
+      return new VideoFrame(pixels.data, {
         format: 'RGBA',
         codedWidth: rect.width,
         codedHeight: rect.height,
-        layout: [...layout],
         timestamp: frame.timestamp,
         ...(frame.duration === null ? {} : { duration: frame.duration }),
       })
