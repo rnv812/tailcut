@@ -528,6 +528,7 @@ function thumbnail(key: string): Promise<ThumbnailResult> {
 
 /** Best-effort and repeatable: a history row may land after the first popup request. */
 function persistThumbnail(key: string, bytes: Uint8Array): void {
+  if (!recordingHere() || !settings.get().history.toDisk) return
   // History owns its copy. The popup should not wait for IndexedDB after the image is ready, and
   // a session with disk history disabled simply has no row for this call to update. Repeating the
   // request is safe and closes the race with the history writer's two-second batch.

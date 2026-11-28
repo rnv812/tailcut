@@ -2806,6 +2806,40 @@ describe('the bridge makes a thumbnail only when it is asked for', () => {
     expect(blobs).toBe(3)
     expect(codec.decodes()).toBe(1)
   })
+
+  it('does not write a thumbnail to disk while recording is paused or switched off', async () => {
+    installThumbnailCodec()
+    const NativeBlob = Blob
+    let blobs = 0
+    vi.stubGlobal(
+      'Blob',
+      class extends NativeBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options)
+          blobs++
+        }
+      },
+    )
+    const win = await loadBridge()
+    win.context()
+    win.append(initBytes)
+    win.append(seg1Bytes)
+    const key = keyFor(PAGE_URL)
+
+    await win.thumbnail(key)
+    for (let turn = 0; turn < 4; turn++) await Promise.resolve()
+    expect(blobs).toBe(2)
+
+    const pauseReply = port()
+    win.deliver({ type: 'tc:pause', on: true }, { ports: [pauseReply] })
+    await Promise.resolve()
+
+    await win.thumbnail(key)
+    for (let turn = 0; turn < 4; turn++) await Promise.resolve()
+
+    // While paused/off, opening the popup to inspect the existing session must not write new bytes to disk.
+    expect(blobs).toBe(2)
+  })
 })
 
 /**
